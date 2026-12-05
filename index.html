@@ -2381,7 +2381,8 @@ function imageData(p, o) {
   return {ms, notes, breaks};
 }
 async function buildImages(p, o) {
-  const d = imageData(p, o), W = 360, H = 640, SC = 3, X = 16, CW = W - X * 2;
+  // 書き出す画像は 1080×1920。中身はその 1/2.25 の大きさで組むので、スマホでは少し小さめの文字になり、1枚に多く入る
+  const d = imageData(p, o), W = 480, SC = 1080 / W, H = 1920 / SC, X = 16, CW = W - X * 2;
   const HEAD1 = 96, HEAD = 44, FOOT = 36;
   await loadNoto(JSON.stringify(d) + `${T.term.number}期代議員会日程調整くん作成全回定例臨時期の流れ日程一覧各回の日程全体の注意要対応注意確認メモ議案続き0123456789/()〜・（）`);
   const mctx = document.createElement('canvas').getContext('2d');
@@ -2566,7 +2567,7 @@ async function buildImages(p, o) {
   const n = pages.length, made = fmtY(TODAY), cnt = k => d.ms.filter(m => m.kind === k).length;
   return pages.map((pg, pi) => {
     const ph = Math.max(H, pg.top + pg.used + 12 + FOOT);
-    const cv = document.createElement('canvas'); cv.width = W * SC; cv.height = ph * SC;
+    const cv = document.createElement('canvas'); cv.width = 1080; cv.height = Math.round(ph * SC);
     const ctx = cv.getContext('2d'); ctx.scale(SC, SC); ctx.textBaseline = 'middle';
     ctx.fillStyle = DADS.white; ctx.fillRect(0, 0, W, ph);
     if (pi === 0) {
