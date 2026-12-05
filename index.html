@@ -346,10 +346,14 @@ body.chipdrag,body.chipdrag *{cursor:grabbing!important}
 .pop-g{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
 .btns{display:flex;gap:6px;justify-content:flex-end;align-items:center;margin-top:8px;flex-wrap:wrap}
 .btns.l{justify-content:flex-start;margin-top:0}
-.btns[hidden],.simg[hidden],textarea[hidden]{display:none}
+.btns[hidden],.simg[hidden],textarea[hidden],#tImgNote[hidden],.btns button[hidden]{display:none}
 .tmode{margin-bottom:6px}
-.simg{max-height:360px;overflow:auto;border:1px solid var(--line2);border-radius:6px;background:#fff}
-.simg img{display:block;width:100%;height:auto}
+.simg{display:flex;gap:10px;overflow-x:auto;padding:10px;border:1px solid var(--line2);border-radius:6px;background:var(--panel2)}
+.simg figure{margin:0;flex:none;width:200px}
+.simg img{display:block;width:100%;height:auto;border-radius:4px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+.simg figcaption{display:flex;align-items:center;justify-content:space-between;margin-top:6px;font-size:12px;color:var(--text2)}
+.simg-wait{padding:24px;color:var(--text2);font-size:13px}
+#tImgNote{font-size:12px}
 .err-t{font-size:12px;color:var(--err)}
 .menu{display:grid;gap:4px}
 .menu button{text-align:left}
@@ -2340,72 +2344,250 @@ function buildText(p, o) {
   if (s.notes.length) lines.push('', ...s.notes.map(x => `※${x}`));
   return lines.join('\n');
 }
-// 同じ中身を、LINEなどに貼れる画像（PNG）にする。画面がダークでも、送る画像は白地にする
-function buildImage(p, o) {
-  const s = shareRows(p, o), W = 720, PAD = 32, SC = 2;
-  const FONT = getComputedStyle(document.body).fontFamily;
-  const C = {text: '#1d1d1b', text2: '#5a5954', text3: '#8c8a83', line: '#e1e0da', accent: '#5046e5', accent2: '#d946ef', err: '#c22b2b', errBg: '#fdeded', warn: '#955600', warnBg: '#fff2d6', memoBg: '#f8f8f6'};
-  const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
-  const font = (px, bold) => { ctx.font = `${bold ? 700 : 400} ${px}px ${FONT}`; };
-  // 日本語は1文字ごとに折り返せるので、幅に収まるところで切る（改行はそのまま残す）
-  const wrap = (text, maxW) => {
+// 共有用の画像。スマホの縦画面（9:16）に収まる大きさで、入りきらなければ何枚かに分ける。
+// 色・文字・角丸は、デジタル庁デザインシステム（DADS）の値を使う。
+const DADS = {
+  key: '#0017c1', keyDark: '#00118f', key50: '#e8f1fe', key100: '#d9e6ff', key200: '#c5d7fb',
+  text: '#1a1a1a', text2: '#4d4d4d', sub: '#666666', line: '#cccccc', border: '#949494', bg: '#f2f2f2', white: '#ffffff',
+  err: '#ec0000', errText: '#ce0000', errBg: '#fdeeee',
+  warn: '#b78f00', warnText: '#806300', warnBg: '#fbf5e0',
+  info: '#0017c1', infoText: '#0017c1', infoBg: '#e8f1fe',
+};
+const IMG_FONT = `'Noto Sans JP','BIZ UDPGothic','Hiragino Sans','Yu Gothic UI','Meiryo',sans-serif`;
+// Noto Sans JP は画像を作るときだけ読み込む。使う文字の分だけ取りに行き、つながらなければパソコンのフォントで描く
+function loadNoto(text) {
+  let l = document.getElementById('notoLink');
+  if (!l) { l = document.createElement('link'); l.id = 'notoLink'; l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap'; document.head.appendChild(l); }
+  const go = (async () => {
+    if (!l.sheet) await new Promise(r => { l.addEventListener('load', r, {once: true}); l.addEventListener('error', r, {once: true}); });
+    await Promise.all([400, 700].map(w => document.fonts.load(`${w} 16px 'Noto Sans JP'`, text)));
+  })().catch(() => {});
+  return Promise.race([go, new Promise(r => setTimeout(r, 4000))]);
+}
+function imageData(p, o) {
+  const r = checkPlan(p), lv = x => x.level === 'error' ? 'err' : 'warn';
+  const ms = r.sorted.map(m => {
+    const c = r.chains.get(m.id);
+    return {
+      name: mLabel(m), kind: m.kind, next: isNextTerm(m), D: c.D,
+      steps: o.detail ? [['議長団第一稿', fmt(c.draft)], ['議案配布', fmt(c.dist)], ['部屋入り', c.heyairi.length ? fmtRuns(c.heyairi) : 'なし'], ['部屋入り報告', fmt(c.report)], ['報告集会', fmt(c.rmeet)]] : [],
+      agenda: o.agenda ? m.agenda.map(a => a.title) : [],
+      memo: o.memo ? m.memo.trim() : '',
+      issues: o.issues ? [...r.issues.filter(x => x.at === m.id).map(x => ({lv: lv(x), v: x.msg})), ...r.infos.filter(x => x.mid === m.id).map(x => ({lv: 'info', v: x.msg}))] : [],
+    };
+  });
+  const notes = o.issues ? [...r.issues.filter(x => !x.mids.length).map(x => ({lv: lv(x), v: x.msg})), ...r.infos.filter(x => !x.mid).map(x => ({lv: 'info', v: x.msg}))] : [];
+  const breaks = T.events.filter(e => e.cat === 'longbreak').map(e => ({s: toDn(e.start), t: toDn(e.end), title: e.title.replace(/（.*）$/, '')}));
+  return {ms, notes, breaks};
+}
+async function buildImages(p, o) {
+  const d = imageData(p, o), W = 360, H = 640, SC = 3, X = 16, CW = W - X * 2;
+  const HEAD1 = 96, HEAD = 44, FOOT = 36;
+  await loadNoto(JSON.stringify(d) + `${T.term.number}期代議員会日程調整くん作成全回定例臨時期の流れ日程一覧各回の日程全体の注意要対応注意確認メモ議案続き0123456789/()〜・（）`);
+  const mctx = document.createElement('canvas').getContext('2d');
+  // DADS の文字スタイル（大きさ・太さ・字間）。字間は使えるブラウザだけ
+  const font = (ctx, px, bold, ls = 0.02) => { ctx.font = `${bold ? 700 : 400} ${px}px ${IMG_FONT}`; if ('letterSpacing' in ctx) ctx.letterSpacing = `${(px * ls).toFixed(2)}px`; };
+  const wrap = (ctx, text, maxW) => {
     const out = [];
     String(text).split('\n').forEach(para => {
       let line = '';
       for (const ch of para) {
-        if (line && ctx.measureText(line + ch).width > maxW) { out.push(line); line = ch.trim() ? ch : ''; }
-        else line += ch;
+        if (line && ctx.measureText(line + ch).width > maxW) {
+          // 句読点や閉じかっこが行の頭に来ないよう、前の1文字ごと次の行へ送る
+          if ('、。，．）」』】〕・ー？！'.includes(ch) && line.length > 1) { out.push(line.slice(0, -1)); line = line.slice(-1) + ch; }
+          else { out.push(line); line = ch.trim() ? ch : ''; }
+        } else line += ch;
       }
       out.push(line);
     });
     return out;
   };
-  // 1回目は高さを測るだけ、2回目で描く
-  const paint = draw => {
-    let y = PAD;
-    const txt = (t, x, yy, color) => { if (draw) { ctx.fillStyle = color; ctx.fillText(t, x, yy); } };
-    const block = (lines, x, lh, color) => { lines.forEach((l, i) => txt(l, x, y + i * lh, color)); return lines.length * lh; };
-    if (draw) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, cv.height / SC); const g = ctx.createLinearGradient(0, 0, W, 0); g.addColorStop(0, C.accent); g.addColorStop(1, C.accent2); ctx.fillStyle = g; ctx.fillRect(0, 0, W, 6); }
-    // 見出し
-    font(24, true); y += 6; y += block(wrap(s.title, W - PAD * 2), PAD, 34, C.text);
-    font(13, false); txt(`${fmtY(TODAY)} 作成`, PAD, y + 2, C.text3); y += 30;
-    // 代議員会ごとの行
-    const LW = 150, VX = PAD + 16 + LW, VW = W - VX - PAD;
-    s.rows.forEach((x, i) => {
-      if (x.k === 'mtg') {
-        if (i > 0 || o.detail) { if (draw) { ctx.fillStyle = C.line; ctx.fillRect(PAD, y + (o.detail ? 8 : 4), W - PAD * 2, 1); } y += o.detail ? 20 : 12; }
-        font(18, true); const nl = wrap(x.name, LW + 40);
-        const dx = PAD + LW + 56; block(nl, PAD, 26, C.text);
-        font(18, true); txt(x.date, dx, y, C.accent);
-        y += nl.length * 26 + 4;
-      } else if (x.k === 'sub' || x.k === 'agenda') {
-        font(14, false); txt(x.l, PAD + 16, y, C.text2);
-        font(14, x.k === 'sub'); y += block(wrap(x.v, VW), VX, 22, C.text) + 2;
-      } else if (x.k === 'memo') {
-        font(14, false); const ml = wrap(x.v, W - PAD * 2 - 44), h = ml.length * 22 + 14;
-        if (draw) { ctx.fillStyle = C.memoBg; ctx.fillRect(PAD + 16, y, W - PAD * 2 - 16, h); ctx.fillStyle = C.line; ctx.fillRect(PAD + 16, y, 3, h); }
-        y += 7; y += block(ml, PAD + 30, 22, C.text2) + 9;
-      } else {
-        const col = x.k === 'err' ? C.err : x.k === 'warn' ? C.warn : C.text2, bg = x.k === 'err' ? C.errBg : x.k === 'warn' ? C.warnBg : null;
-        const head = x.k === 'err' ? '要対応' : x.k === 'warn' ? '注意' : '';
-        font(13, true); const hw = head ? ctx.measureText(head).width + 12 : 0;
-        if (head && draw) { ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect(PAD + 16, y - 1, hw, 21, 6); ctx.fill(); }
-        if (head) txt(head, PAD + 22, y + 2, col);
-        font(13, false); y += block(wrap((head ? '' : '※') + x.v, W - PAD * 2 - 16 - hw - 8), PAD + 16 + hw + (head ? 8 : 0), 21, col) + 3;
-      }
-    });
-    // 全体の注意
-    if (s.notes.length) { y += 14; font(13, false); s.notes.forEach(n => { y += block(wrap('※' + n, W - PAD * 2), PAD, 21, C.warn) + 3; }); }
-    y += 22; font(11, false); if (draw) { ctx.textAlign = 'right'; txt('代議員会日程調整くん', W - PAD, y, C.text3); ctx.textAlign = 'left'; }
-    return y + 14 + PAD - 10;
+  const clip = (ctx, text, maxW) => { if (ctx.measureText(text).width <= maxW) return text; let s = text; while (s && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1); return s + '…'; };
+  // 行の箱（高さ lh）の真ん中に文字を置く
+  const put = (ctx, text, x, y, lh, color, align = 'left') => { ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(text, x, y + lh / 2); ctx.textAlign = 'left'; };
+  const rr = (ctx, x, y, w, h, r, fill, stroke, lw = 1) => {
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.stroke(); }
   };
-  cv.width = W * SC; cv.height = 10; ctx.textBaseline = 'top';
-  ctx.scale(SC, SC); const H = paint(false);
-  cv.height = Math.ceil(H * SC); ctx.setTransform(SC, 0, 0, SC, 0, 0); ctx.textBaseline = 'top'; paint(true);
-  return cv;
+  const ymd = n => { const {m, d: dd} = dnYmd(n); return {md: `${m}/${dd}`, wd: `(${WD[dow(n)]})`}; };
+  // 定例は塗り、臨時は枠。次の期の回には期のラベルを足す
+  const chips = (ctx, m) => {
+    const list = [{t: m.kind, solid: m.kind === '定例'}]; if (m.next) list.push({t: `${T.term.number + 1}期`, gray: true});
+    font(ctx, 12, true, 0); return list.map(c => ({...c, w: ctx.measureText(c.t).width + 14}));
+  };
+  const drawChips = (ctx, cs, x, cy) => {
+    cs.forEach(c => {
+      font(ctx, 12, true, 0);
+      if (c.solid) rr(ctx, x, cy - 11, c.w, 22, 11, DADS.key);
+      else rr(ctx, x + .5, cy - 10.5, c.w - 1, 21, 10.5, DADS.white, c.gray ? DADS.border : DADS.key);
+      put(ctx, c.t, x + c.w / 2, cy - 11, 22, c.solid ? DADS.white : c.gray ? DADS.text2 : DADS.key, 'center');
+      x += c.w + 6;
+    });
+    return x;
+  };
+  const chipsW = cs => cs.reduce((a, c) => a + c.w + 6, 0);
+  // お知らせ（DADS の通知バナー：色の枠と、太い左の帯）
+  const BAN = {err: [DADS.err, DADS.errBg, DADS.errText, '要対応', '×'], warn: [DADS.warn, DADS.warnBg, DADS.warnText, '注意', '!'], info: [DADS.info, DADS.infoBg, DADS.infoText, '確認', 'i'], memo: [DADS.text2, DADS.bg, DADS.text, 'メモ', '']};
+  const banner = (x, w, kind, text) => {
+    const [c, bg, , title, ic] = BAN[kind], memo = kind === 'memo', px = memo ? 16 : 14, lh = memo ? 24 : 21, tx = x + (memo ? 16 : 40);
+    font(mctx, px, false); const lines = wrap(mctx, text, x + w - 12 - tx);
+    const head = memo ? 20 : 0, h = 8 + head + lines.length * lh + 8;
+    return {h, draw(ctx, y) {
+      rr(ctx, x + .5, y + .5, w - 1, h - 1, 8, bg, memo ? null : c);
+      ctx.fillStyle = c; ctx.beginPath(); ctx.roundRect(x, y, 5, h, [8, 0, 0, 8]); ctx.fill();
+      if (memo) { font(ctx, 12, true, 0); put(ctx, title, tx, y + 8, 20, DADS.sub); }
+      else {
+        ctx.beginPath(); ctx.arc(x + 25, y + 8 + lh / 2, 9, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+        font(ctx, 13, true, 0); put(ctx, ic, x + 25, y + 8, lh, DADS.white, 'center');
+      }
+      font(ctx, px, false); lines.forEach((l, i) => put(ctx, l, tx, y + 8 + head + i * lh, lh, DADS.text));
+    }};
+  };
+  const blocks = [];
+  const add = (b, gap = 12) => blocks.push({gap, ...b});
+  // 1枚目：期の流れ（年表）
+  const t0 = toDn(T.term.start), lastD = d.ms.length ? d.ms[d.ms.length - 1].D : toDn(T.term.end);
+  const endM = dnYmd(Math.max(toDn(T.term.end), lastD)), t1 = lastDayOfMonth(endM.y, endM.m);
+  add({h: 92, gap: 16, draw(ctx, y) {
+    rr(ctx, X, y, CW, 92, 12, DADS.bg);
+    font(ctx, 14, true); put(ctx, '期の流れ', X + 14, y + 10, 22, DADS.text);
+    // 凡例
+    font(ctx, 12, false, 0); let lx = X + CW - 14;
+    put(ctx, '臨時', lx, y + 10, 22, DADS.sub, 'right'); lx -= ctx.measureText('臨時').width + 14;
+    ctx.beginPath(); ctx.arc(lx + 5, y + 21, 4.5, 0, Math.PI * 2); ctx.fillStyle = DADS.white; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = DADS.key; ctx.stroke(); lx -= 12;
+    put(ctx, '定例', lx, y + 10, 22, DADS.sub, 'right'); lx -= ctx.measureText('定例').width + 14;
+    ctx.beginPath(); ctx.arc(lx + 5, y + 21, 5.5, 0, Math.PI * 2); ctx.fillStyle = DADS.key; ctx.fill();
+    const ax0 = X + 14, ax1 = X + CW - 14, ay = y + 52, px = dn => ax0 + (dn - t0) / (t1 + 1 - t0) * (ax1 - ax0);
+    // 長期休暇の帯
+    d.breaks.forEach(b => {
+      const a = px(Math.max(b.s, t0)), z = px(Math.min(b.t, t1) + 1); if (z <= a) return;
+      rr(ctx, a, ay - 16, z - a, 32, 4, DADS.key100);
+      font(ctx, 12, false, 0); if (ctx.measureText(b.title).width < z - a - 6) put(ctx, b.title, (a + z) / 2, ay - 38, 20, DADS.sub, 'center');
+    });
+    // 次の期に入るところ
+    const te = toDn(T.term.end) + 1;
+    if (te <= t1) { const x = px(te); ctx.fillStyle = DADS.border; for (let yy = ay - 18; yy < ay + 18; yy += 4) ctx.fillRect(x - .5, yy, 1, 2); }
+    ctx.fillStyle = DADS.text2; ctx.fillRect(ax0, ay - 1, ax1 - ax0, 2);
+    // 月の目盛りと名前
+    for (let {y: yy, m} = dnYmd(t0); ; m++) {
+      if (m > 12) { m = 1; yy++; }
+      const s = dnOf(yy, m, 1); if (s > t1) break;
+      const x = px(s); ctx.fillStyle = DADS.text2; ctx.fillRect(x - .5, ay - 5, 1, 10);
+      font(ctx, 12, false, 0); put(ctx, `${m}月`, (x + px(lastDayOfMonth(yy, m) + 1)) / 2, ay + 14, 20, DADS.text2, 'center');
+    }
+    d.ms.forEach(m => {
+      const x = px(m.D); ctx.beginPath();
+      if (m.kind === '定例') { ctx.arc(x, ay, 6, 0, Math.PI * 2); ctx.fillStyle = DADS.key; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = DADS.white; ctx.stroke(); }
+      else { ctx.arc(x, ay, 5, 0, Math.PI * 2); ctx.fillStyle = DADS.white; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = DADS.key; ctx.stroke(); }
+    });
+  }});
+  // 見出し（DADS の青い帯つき）
+  const heading = (t, gap = 20) => add({h: 32, keep: true, draw(ctx, y) { ctx.fillStyle = DADS.key; ctx.fillRect(X, y + 5, 4, 22); font(ctx, 18, true); put(ctx, t, X + 12, y, 32, DADS.text); }}, gap);
+  // 日程一覧：1回1行
+  heading('日程一覧');
+  d.ms.forEach((m, i) => add({h: 34, draw(ctx, y) {
+    const {md, wd} = ymd(m.D);
+    font(ctx, 20, true, 0); put(ctx, md, X + 4, y, 34, DADS.key); const w1 = ctx.measureText(md).width;
+    font(ctx, 14, false, 0); put(ctx, wd, X + 6 + w1, y + 2, 34, DADS.sub);
+    const cs = chips(ctx, m), cw = chipsW(cs);
+    drawChips(ctx, cs, X + CW - cw + 6, y + 17);
+    font(ctx, 16, true); put(ctx, clip(ctx, m.name, CW - 100 - cw - 6), X + 100, y, 34, DADS.text);
+    ctx.fillStyle = DADS.line; ctx.fillRect(X, y + 33, CW, 1);
+  }}, i ? 0 : 4));
+  if (!d.ms.length) add({h: 38, draw(ctx, y) { font(ctx, 16, false); put(ctx, '代議員会はまだ入っていません', X + 4, y, 38, DADS.sub); }}, 4);
+  // 各回のカード：載せる中身がある回だけ
+  const cards = d.ms.filter(m => m.steps.length || m.agenda.length || m.memo || m.issues.length);
+  if (cards.length) heading('各回の日程', 24);
+  cards.forEach(m => {
+    const ix = X + 14, iw = CW - 28, parts = [], HD = 48;
+    let h = HD + 10;
+    if (m.steps.length) {
+      // 第一稿から代議員会の前までの流れ。左に点と線（代議員会の日は見出しにある）
+      const rows = m.steps.map(([l, v]) => { font(mctx, 16, true, 0); const ls = wrap(mctx, v, iw - 112); return {l, ls, h: ls.length * 24}; });
+      const sh = rows.reduce((a, r) => a + r.h, 0);
+      parts.push({y: h, draw(ctx, y) {
+        let yy = y; const cx = ix + 5;
+        ctx.fillStyle = DADS.key200; ctx.fillRect(cx - 1, y + 12, 2, sh - rows[rows.length - 1].h);
+        rows.forEach(r => {
+          ctx.beginPath(); ctx.arc(cx, yy + 12, 4, 0, Math.PI * 2); ctx.fillStyle = DADS.white; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = DADS.key; ctx.stroke();
+          font(ctx, 14, false); put(ctx, r.l, ix + 18, yy, 24, DADS.sub);
+          font(ctx, 16, true, 0); r.ls.forEach((l, i) => put(ctx, l, ix + 112, yy + i * 24, 24, DADS.text));
+          yy += r.h;
+        });
+      }});
+      h += sh + 10;
+    }
+    if (m.agenda.length) {
+      font(mctx, 14, false); const items = m.agenda.map(a => wrap(mctx, a, iw - 14));
+      const ah = 28 + items.reduce((a, ls) => a + ls.length * 21, 0);
+      parts.push({y: h, draw(ctx, y) {
+        ctx.fillStyle = DADS.line; ctx.fillRect(ix, y, iw, 1);
+        font(ctx, 12, true, 0); put(ctx, `議案（${m.agenda.length}）`, ix, y + 6, 20, DADS.sub);
+        let yy = y + 28; font(ctx, 14, false);
+        items.forEach(ls => { ctx.fillStyle = DADS.key; ctx.fillRect(ix + 2, yy + 8, 4, 4); ls.forEach((l, i) => put(ctx, l, ix + 14, yy + i * 21, 21, DADS.text)); yy += ls.length * 21; });
+      }});
+      h += ah + 10;
+    }
+    if (m.memo) { const b = banner(ix, iw, 'memo', m.memo); parts.push({y: h, draw: b.draw}); h += b.h + 8; }
+    m.issues.forEach(x => { const b = banner(ix, iw, x.lv, x.v); parts.push({y: h, draw: b.draw}); h += b.h + 6; });
+    h += 6;
+    add({h, draw(ctx, y) {
+      rr(ctx, X + .5, y + .5, CW - 1, h - 1, 12, DADS.white, DADS.line);
+      ctx.fillStyle = DADS.key50; ctx.beginPath(); ctx.roundRect(X + 1, y + 1, CW - 2, HD - 1, [11, 11, 0, 0]); ctx.fill();
+      const {md, wd} = ymd(m.D);
+      font(ctx, 14, false, 0); put(ctx, wd, X + CW - 14, y + 2, HD, DADS.sub, 'right'); const ww = ctx.measureText(wd).width;
+      font(ctx, 22, true, 0); put(ctx, md, X + CW - 16 - ww, y, HD, DADS.key, 'right'); const dw = ctx.measureText(md).width;
+      const cs = chips(ctx, m), cw = chipsW(cs);
+      font(ctx, 18, true); const nm = clip(ctx, m.name, CW - 28 - dw - ww - cw - 12); put(ctx, nm, ix, y, HD, DADS.text);
+      const nw = ctx.measureText(nm).width; drawChips(ctx, cs, ix + nw + 8, y + HD / 2);
+      parts.forEach(pt => pt.draw(ctx, y + pt.y));
+    }}, 10);
+  });
+  if (d.notes.length) { heading('全体の注意', 24); d.notes.forEach((x, i) => add(banner(X, CW, x.lv, x.v), i ? 8 : 4)); }
+  // ページに分ける。見出しは次の中身と離さない。1つで入りきらない中身は、そのページだけ縦に伸ばす
+  const pages = [];
+  let cur = null;
+  const newPage = () => { cur = {top: (pages.length ? HEAD : HEAD1) + 16, items: [], used: 0}; pages.push(cur); };
+  newPage();
+  const avail = pg => H - FOOT - 12 - pg.top;
+  // 見出しは次の中身とひとまとめにして、見出しだけが取り残されないようにする
+  const units = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i], nx = b.keep && blocks[i + 1];
+    if (nx) { units.push({gap: b.gap, h: b.h + nx.gap + nx.h, draw(ctx, y) { b.draw(ctx, y); nx.draw(ctx, y + b.h + nx.gap); }}); i++; }
+    else units.push(b);
+  }
+  units.forEach(b => {
+    if (cur.items.length && cur.used + b.gap + b.h > avail(cur)) newPage();
+    const g = cur.items.length ? b.gap : 0;
+    cur.items.push({b, y: cur.used + g}); cur.used += g + b.h;
+  });
+  const n = pages.length, made = fmtY(TODAY), cnt = k => d.ms.filter(m => m.kind === k).length;
+  return pages.map((pg, pi) => {
+    const ph = Math.max(H, pg.top + pg.used + 12 + FOOT);
+    const cv = document.createElement('canvas'); cv.width = W * SC; cv.height = ph * SC;
+    const ctx = cv.getContext('2d'); ctx.scale(SC, SC); ctx.textBaseline = 'middle';
+    ctx.fillStyle = DADS.white; ctx.fillRect(0, 0, W, ph);
+    if (pi === 0) {
+      ctx.fillStyle = DADS.key; ctx.fillRect(0, 0, W, HEAD1);
+      font(ctx, 14, true); put(ctx, `${T.term.number}期`, X, 12, 22, DADS.key100);
+      font(ctx, 28, true, 0.01); put(ctx, '代議員会日程', X, 32, 38, DADS.white);
+      font(ctx, 14, false); put(ctx, `${fmtY(toDn(T.term.start))}〜${fmtY(toDn(T.term.end))}・全${d.ms.length}回（定例${cnt('定例')}・臨時${cnt('臨時')}）`, X, 68, 22, DADS.key100);
+    } else {
+      ctx.fillStyle = DADS.key; ctx.fillRect(0, 0, W, HEAD);
+      font(ctx, 16, true); put(ctx, `${T.term.number}期 代議員会日程`, X, 0, HEAD, DADS.white);
+      font(ctx, 14, false); put(ctx, '続き', W - X, 0, HEAD, DADS.key100, 'right');
+    }
+    pg.items.forEach(it => it.b.draw(ctx, pg.top + it.y));
+    ctx.fillStyle = DADS.line; ctx.fillRect(X, ph - FOOT, CW, 1);
+    font(ctx, 12, false, 0); put(ctx, `代議員会日程調整くん・${made} 作成`, X, ph - FOOT, FOOT, DADS.sub);
+    font(ctx, 14, true, 0); put(ctx, `${pi + 1} / ${n}`, W - X, ph - FOOT, FOOT, DADS.text, 'right');
+    return cv;
+  });
 }
 const canvasBlob = cv => new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('blob')), 'image/png'));
-function imageName() { return `代議員会日程_${T.term.number}期_${toStr(TODAY)}.png`; }
+const imageName = (i, n) => `代議員会日程_${T.term.number}期_${toStr(TODAY)}${n > 1 ? `_${i + 1}` : ''}.png`;
 async function copyImage(cv) {
   try {
     if (!window.ClipboardItem || !navigator.clipboard || !navigator.clipboard.write) throw new Error('no');
@@ -2413,12 +2595,14 @@ async function copyImage(cv) {
     toast('画像をコピーしました。LINEなどに貼り付けられます');
   } catch (e) { toast('このブラウザでは画像をコピーできませんでした。「画像を保存」を使ってください', 'warn'); }
 }
-async function saveImage(cv) {
-  try { download(imageName(), await canvasBlob(cv)); toast('画像を保存しました'); }
-  catch (e) { toast('画像を作れませんでした', 'warn'); }
+async function saveImages(cvs) {
+  try {
+    for (let i = 0; i < cvs.length; i++) { download(imageName(i, cvs.length), await canvasBlob(cvs[i])); if (i < cvs.length - 1) await new Promise(r => setTimeout(r, 300)); }
+    toast(cvs.length > 1 ? `画像を${cvs.length}枚保存しました` : '画像を保存しました');
+  } catch (e) { toast('画像を作れませんでした', 'warn'); }
 }
-async function sendImage(cv) {
-  try { const f = new File([await canvasBlob(cv)], imageName(), {type: 'image/png'}); await navigator.share({files: [f]}); }
+async function sendImages(cvs) {
+  try { const files = await Promise.all(cvs.map(async (cv, i) => new File([await canvasBlob(cv)], imageName(i, cvs.length), {type: 'image/png'}))); await navigator.share({files}); }
   catch (e) { if (e && e.name !== 'AbortError') toast('送れませんでした。「画像を保存」を使ってください', 'warn'); }
 }
 const canShareFiles = () => { try { return !!(navigator.canShare && navigator.canShare({files: [new File([''], 'a.png', {type: 'image/png'})]})); } catch (e) { return false; } };
@@ -2480,7 +2664,7 @@ function openShare() {
       <div class="opts"><label><input type="checkbox" id="tDetail" checked> 部屋入りなどの日程</label><label><input type="checkbox" id="tAgenda"> 議案</label><label><input type="checkbox" id="tMemo" checked> メモ</label><label><input type="checkbox" id="tIssues"> 注意点</label></div>
       <div class="seg tmode"><span class="sb" role="tablist"><button id="tModeText" class="on" role="tab" aria-selected="true">テキスト</button><button id="tModeImg" role="tab" aria-selected="false">画像</button></span></div>
       <textarea id="tOut" rows="9" readonly></textarea>
-      <div id="tImgWrap" class="simg" hidden><img id="tImg" alt="共有用の日程の画像"></div>
+      <div id="tImgWrap" class="simg" hidden></div><p class="muted" id="tImgNote" hidden>スマホの縦画面に収まる大きさで作ります。入りきらないときは何枚かに分かれます。</p>
       <div class="btns" id="tBtnsText"><button class="primary" id="tCopy">コピー</button></div>
       <div class="btns" id="tBtnsImg" hidden>${canShareFiles() ? '<button id="iSend">送る</button>' : ''}<button id="iSave">画像を保存</button><button class="primary" id="iCopy">画像をコピー</button></div></section>
     <section><h4>リンク</h4>
@@ -2490,26 +2674,39 @@ function openShare() {
     <section><h4>ファイル</h4><p class="muted">この期のデータ（全部の案・予定・設定）を保存・読み込みします。次の議長への引き継ぎにも使えます。</p><div class="btns l"><button id="fExport">書き出す</button>${RO() ? '' : '<button id="fImport">読み込む</button>'}</div></section>
     <div class="btns"><button data-x="close">閉じる</button></div>`, box => {
     const q = s => box.querySelector(s);
-    let img = false, cv = null;
+    let img = false, cvs = [], seq = 0;
     const opt = () => ({detail: q('#tDetail').checked, agenda: q('#tAgenda').checked, memo: q('#tMemo').checked, issues: q('#tIssues').checked});
     // 画像はオプションを変えるたびに作り直す（テキスト表示のあいだは作らない）
     const upd = () => {
       q('#tOut').value = buildText(p, opt());
-      if (img) { try { cv = buildImage(p, opt()); q('#tImg').src = cv.toDataURL('image/png'); } catch (e) { cv = null; toast('画像を作れませんでした', 'warn'); } }
+      if (img) showImages();
     };
+    // 画像は非同期で作るので、作っている途中でオプションが変わったら古いほうは捨てる
+    const showImages = async () => {
+      const my = ++seq, wrap = q('#tImgWrap');
+      if (!cvs.length) wrap.innerHTML = '<div class="simg-wait">画像を作っています…</div>';
+      try { const r = await buildImages(p, opt()); if (my !== seq || !box.isConnected) return; cvs = r; }
+      catch (e) { if (my === seq) { cvs = []; wrap.innerHTML = '<div class="simg-wait">画像を作れませんでした</div>'; } return; }
+      const n = cvs.length;
+      wrap.innerHTML = cvs.map((cv, i) => `<figure><img src="${cv.toDataURL('image/png')}" alt="共有用の日程の画像 ${i + 1}枚目"><figcaption><span>${i + 1} / ${n}</span>${n > 1 ? `<button class="sm" data-copy="${i}">コピー</button>` : ''}</figcaption></figure>`).join('');
+      q('#iSave').textContent = n > 1 ? `画像を保存（${n}枚）` : '画像を保存';
+      q('#iCopy').hidden = n > 1;
+      const sb = q('#iSend'); if (sb) sb.textContent = n > 1 ? `送る（${n}枚）` : '送る';
+    };
+    q('#tImgWrap').addEventListener('click', e => { const b = e.target.closest('[data-copy]'); if (b && cvs[+b.dataset.copy]) copyImage(cvs[+b.dataset.copy]); });
     const setMode = on => {
       img = on; q('#tModeText').classList.toggle('on', !on); q('#tModeImg').classList.toggle('on', on);
       q('#tModeText').setAttribute('aria-selected', String(!on)); q('#tModeImg').setAttribute('aria-selected', String(on));
-      q('#tOut').hidden = on; q('#tBtnsText').hidden = on; q('#tImgWrap').hidden = !on; q('#tBtnsImg').hidden = !on;
+      q('#tOut').hidden = on; q('#tBtnsText').hidden = on; q('#tImgWrap').hidden = !on; q('#tImgNote').hidden = !on; q('#tBtnsImg').hidden = !on;
       upd();
     };
     upd(); box.querySelectorAll('.opts input').forEach(i => i.addEventListener('change', upd));
     q('#tModeText').addEventListener('click', () => setMode(false));
     q('#tModeImg').addEventListener('click', () => setMode(true));
     q('#tCopy').addEventListener('click', () => copyText(q('#tOut').value));
-    q('#iCopy').addEventListener('click', () => cv && copyImage(cv));
-    q('#iSave').addEventListener('click', () => cv && saveImage(cv));
-    const sb = q('#iSend'); if (sb) sb.addEventListener('click', () => cv && sendImage(cv));
+    q('#iCopy').addEventListener('click', () => cvs[0] && copyImage(cvs[0]));
+    q('#iSave').addEventListener('click', () => cvs.length && saveImages(cvs));
+    const sb = q('#iSend'); if (sb) sb.addEventListener('click', () => cvs.length && sendImages(cvs));
     box.querySelector('#lMake').addEventListener('click', async () => {
       try { const code = await encodeShare({app: 'daigiin-chosei', v: 1, t: T}); const url = location.href.split('#')[0] + '#s=' + code; const o = box.querySelector('#lOut'); o.value = url; o.hidden = false; o.select(); copyText(url); }
       catch (e) { toast('リンクを作れませんでした'); }
